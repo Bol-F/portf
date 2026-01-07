@@ -1,14 +1,19 @@
 from rest_framework import serializers
-from .models import Work, WorkImage
+
 from clinic.serializers import DoctorSerializer, ServiceSerializer
+from .models import WorkImage, Work
 
 
 class WorkImageSerializer(serializers.ModelSerializer):
     type_display = serializers.CharField(source="get_type_display", read_only=True)
+    image_url = serializers.SerializerMethodField(read_only=True)
+
+    # чтобы принимать work_id при создании
+    work = serializers.PrimaryKeyRelatedField(queryset=Work.objects.all())
 
     class Meta:
         model = WorkImage
-        fields = ("id", "type", "type_display", "image")
+        fields = ("id", "work", "type", "type_display", "image", "image_url")
 
     def get_image_url(self, obj):
         request = self.context.get("request")

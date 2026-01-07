@@ -1,16 +1,17 @@
+from django.db.models import Q
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
-from django.db.models import Q
 
 from .models import Doctor, Service, Appointment, Review
+from .permissions import IsAdmin
 from .serializers import (
     DoctorSerializer,
     ServiceSerializer,
     AppointmentSerializer,
     ReviewSerializer,
 )
-from .permissions import IsAdmin, IsDoctor, IsPatient, ReadOnly
 
 
 class DoctorViewSet(viewsets.ModelViewSet):
@@ -65,36 +66,95 @@ class ReviewViewSet(viewsets.ModelViewSet):
     serializer_class = ReviewSerializer
 
     def get_permissions(self):
+        # list/retrieve — всем можно
         if self.action in ("list", "retrieve"):
             return [permissions.AllowAny()]
-        if self.action == "approve":
-            return [permissions.IsAuthenticated(), IsAdmin()]
-        return [permissions.IsAuthenticated(), IsPatient()]
+        # всё остальное требует логин
+        return [permissions.IsAuthenticated()]
 
     def get_queryset(self):
         qs = super().get_queryset()
 
-        # публично — только одобренные
+        # публично — только approved
         if not (self.request.user and self.request.user.is_authenticated):
             return qs.filter(is_approved=True)
 
+        user = self.request.user
+
         # admin — всё
-        if self.request.user.role == "admin":
+        if user.role == "admin":
             return qs
 
-        # patient — свои + одобренные
-        if self.request.user.role == "patient":
-            return qs.filter(Q(is_approved=True) | Q(user=self.request.user))
+        # patient — свои + approved
+        if user.role == "patient":
+            return qs.filter(Q(is_approved=True) | Q(user=user))
 
-        # doctor — одобренные по себе
-        if self.request.user.role == "doctor":
-            return qs.filter(is_approved=True, doctor__user=self.request.user)
+        # doctor — только approved по себе
+        if user.role == "doctor":
+            return qs.filter(is_approved=True, doctor__user=user)
 
         return qs.filter(is_approved=True)
 
+    def perform_create(self, serializer):
+        user = self.request.user
+
+        if user.role == "admin":
+            # админ может создавать как угодно
+            serializer.save(
+                is_approved=True
+            )  # можешь убрать, если хочешь чтобы тоже шло на модерацию
+            return
+
+        if user.role != "patient":
+            raise PermissionDenied("Only patients can create reviews.")
+
+        serializer.save(user=user, is_approved=False)
+
+    def perform_update(self, serializer):
+        user = self.request.user
+        review = self.get_object()
+
+        if user.role == "admin":
+            serializer.save()
+            return
+
+        # patient может менять только свой отзыв
+        if user.role == "patient" and review.user_id == user.id:
+            # запретим пациенту менять is_approved руками
+            serializer.save(is_approved=review.is_approved, user=review.user)
+            return
+
+        raise PermissionDenied("You cannot update this review.")
+
+    def perform_destroy(self, instance):
+        user = self.request.user
+
+        if user.role == "admin":
+            instance.delete()
+            return
+
+        if user.role == "patient" and instance.user_id == user.id:
+            instance.delete()
+            return
+
+        raise PermissionDenied("You cannot delete this review.")
+
     @action(detail=True, methods=["patch"])
     def approve(self, request, pk=None):
+        if request.user.role != "admin":
+            raise PermissionDenied("Only admin can approve reviews.")
+
         review = self.get_object()
         review.is_approved = True
         review.save(update_fields=["is_approved"])
         return Response({"status": "approved"}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["patch"])
+    def unapprove(self, request, pk=None):
+        if request.user.role != "admin":
+            raise PermissionDenied("Only admin can unapprove reviews.")
+
+        review = self.get_object()
+        review.is_approved = False
+        review.save(update_fields=["is_approved"])
+        return Response({"status": "unapproved"}, status=status.HTTP_200_OK)

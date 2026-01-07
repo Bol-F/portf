@@ -1,10 +1,11 @@
-from rest_framework import viewsets, permissions
 from django.db.models import Avg, Q
+from rest_framework import viewsets
+from rest_framework.parsers import MultiPartParser, FormParser
 
-from .models import Work, WorkImage
-from .serializers import WorkSerializer, WorkImageSerializer
-from .permissions import IsAdminOrDoctorOwner
 from clinic.models import Doctor, Service
+from .models import Work, WorkImage
+from .permissions import IsAdminOrDoctorOwner
+from .serializers import WorkSerializer, WorkImageSerializer
 
 
 class WorkViewSet(viewsets.ModelViewSet):
@@ -70,13 +71,7 @@ class WorkImageViewSet(viewsets.ModelViewSet):
     queryset = WorkImage.objects.select_related("work").all()
     serializer_class = WorkImageSerializer
     permission_classes = [IsAdminOrDoctorOwner]
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        work = self.request.query_params.get("work")
-        if work:
-            qs = qs.filter(work_id=work)
-        return qs
+    parser_classes = [MultiPartParser, FormParser]
 
     def perform_create(self, serializer):
         serializer.save()
